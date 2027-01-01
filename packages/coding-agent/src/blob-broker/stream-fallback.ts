@@ -29,7 +29,7 @@ function imageSource(context: Context): ImageSource {
 export function wrapStreamFnWithBlobUrlFallback(
 	base: StreamFn,
 	resolveBroker: () => ImageUrlService | undefined,
-	evictionStepPercent?: () => number,
+	evictionStepPercent?: () => number | undefined,
 ): StreamFn {
 	return (model, context, options) => {
 		if (!contextHasProviderFiles(context) && !contextHasImageUrls(context)) return base(model, context, options);

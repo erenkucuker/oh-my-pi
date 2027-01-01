@@ -296,6 +296,64 @@ describe("provider context image budgets", () => {
 	});
 
 	describe("with eviction memory", () => {
+		it("rolls over old Codex screenshots once, keeping user input and the entire pending tool batch", () => {
+			const mb = "A".repeat(1_000_000);
+			const original = look(mb);
+			const history = [original, ...shots(20, mb), assistant([])];
+			const pending = [toolResult(20, [image(mb.repeat(4))]), toolResult(21, [image(mb.repeat(3))])];
+			const evicted = new Set<string>();
+			const send = (messages: Message[]) =>
+				clampProviderContextImageBytes(ctx(messages), CODEX_MODEL, undefined, evicted);
+			const first = send([...history, ...pending]);
+			expect(imageData(first)).toEqual([mb, mb.repeat(4), mb.repeat(3)]);
+			expect(first.messages[1].content).toEqual([text("result-0"), text(omitted())]);
+			const more = [...history, ...pending, assistant([]), toolResult(22, [image(mb.repeat(12))])];
+			const next = send(more);
+			expect(next.messages.slice(0, first.messages.length)).toEqual(first.messages);
+			expect(imageData(next)).toEqual([mb, mb.repeat(4), mb.repeat(3), mb.repeat(12)]);
+		});
+
+		it.each(["error", "aborted"] as const)("does not retire unseen tool images after an %s response", stopReason => {
+			const mb = "A".repeat(1_000_000);
+			const pending = [toolResult(20, [image(mb.repeat(4))]), toolResult(21, [image(mb.repeat(3))])];
+			const context = ctx([
+				...shots(20, mb),
+				assistant([]),
+				...pending,
+				assistant([], { stopReason }),
+				user("retry"),
+			]);
+			expect(imageData(clampProviderContextImageBytes(context, CODEX_MODEL))).toEqual([mb.repeat(4), mb.repeat(3)]);
+		});
+
+		it("makes normal headroom when user images dominate but never cuts a pending batch that fits", () => {
+			const mb = "A".repeat(1_000_000);
+			const history = [look(mb.repeat(22)), ...shots(2, mb), assistant([])];
+			const send = (size: number) =>
+				imageData(
+					clampProviderContextImageBytes(ctx([...history, toolResult(2, [image(mb.repeat(size))])]), CODEX_MODEL),
+				);
+			expect(send(1)).toEqual([mb, mb, mb]);
+			expect(send(23)).toEqual([mb.repeat(23)]);
+		});
+
+		it("honors explicit Codex eviction steps and still bounds an oversized fresh batch", () => {
+			const mb = "A".repeat(1_000_000);
+			const batch = ctx([...shots(24, mb), assistant([]), toolResult(24, [image(mb)])]);
+			expect(imageData(clampProviderContextImageBytes(batch, CODEX_MODEL, 0))).toHaveLength(24);
+			expect(imageData(clampProviderContextImageBytes(batch, CODEX_MODEL, 25))).toHaveLength(19);
+			expect(imageData(clampProviderContextImageBytes(batch, CODEX_MODEL))).toHaveLength(6);
+			const fresh = ctx([
+				...shots(2, mb),
+				assistant([]),
+				toolResult(
+					2,
+					seq(25, () => image(mb)),
+				),
+			]);
+			expect(imageData(clampProviderContextImageBytes(fresh, CODEX_MODEL))).toHaveLength(21);
+		});
+
 		// 13 images over UMANS's cap of 10 drop the oldest 2-image steps: images 0-3.
 		const images = (indices: number[]) => ctx(indices.map(i => user([text(`text-${i}`), image(`image-${i}`)], i)));
 		const all = seq(13, i => i);

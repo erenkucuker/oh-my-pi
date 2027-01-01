@@ -5573,6 +5573,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// only when a provider fetches them, never held as pixels here.
 			blobBroker,
 		);
+		const imageByteEvictionStep = () =>
+			cfgImagesEvictionStep.isConfigured(settings) ? cfgImagesEvictionStep.get(settings) : undefined;
 		const sentFormEpoch = (model: Model) => session?.sentFormEpochFor(model) ?? 0;
 		const sentImages = new SentImages({
 			epoch: sentFormEpoch,
@@ -5638,7 +5640,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				transformed = clampProviderContextImageBytes(
 					transformed,
 					transformModel,
-					cfgImagesEvictionStep.get(settings),
+					imageByteEvictionStep(),
 					evictedImages,
 				);
 				// At least this many: every image the limits above left out is taken to be a frame.
@@ -5733,7 +5735,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				),
 			),
 			() => blobBroker.current,
-			() => cfgImagesEvictionStep.get(settings),
+			imageByteEvictionStep,
 		);
 		// Outbound credential-pattern redaction follows THIS session's `secrets.enabled` per
 		// request, not the process-wide switch (the newest effect holder's): concurrent ACP/SDK

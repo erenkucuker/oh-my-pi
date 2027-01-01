@@ -535,6 +535,38 @@ function otherRequestBytes(context: Context, model: Model, metadataWire: boolean
 }
 
 /**
+ * A changed prefix forces Codex to upload every remaining image, even on a healthy socket. On overflow leave
+ * one step of inline bytes rather than evicting one step. Only spend already answered tool results on that
+ * extra headroom: never the user's images or the batch of parallel tool results the model hasn't seen yet.
+ */
+function planCodexToolEviction(context: Context, state: ImageBudgetState, budget: number): void {
+	const lastReply = context.messages.findLastIndex(
+		message => message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted",
+	);
+	if (lastReply < 1) return;
+	const kept = new Set<Message>();
+	let pendingBytes = 0;
+	let otherBytes = 0;
+	for (let index = 0; index < context.messages.length; index++) {
+		const message = context.messages[index];
+		if (message.role === "assistant" || (index < lastReply && message.role === "toolResult")) continue;
+		const bytes = sentImageBytes(message, state.model, state.metadataWire);
+		if (!bytes) continue;
+		kept.add(message);
+		if (index > lastReply) pendingBytes += bytes;
+		else otherBytes += bytes;
+	}
+	if (pendingBytes + otherBytes <= state.byteBudget) {
+		state.kept = kept;
+		state.byteBudget = Math.floor((budget * DEFAULT_EVICTION_STEP_PERCENT) / 100);
+	} else if (pendingBytes <= budget) {
+		// Keeping all earlier user images would rewrite the prefix more often than the ordinary step.
+		// Drop oldest-first instead, stopping at the pending suffix even if it exceeds the stepped target.
+		state.byteBudget = Math.max(state.byteBudget, pendingBytes);
+	}
+}
+
+/**
  * Drops oldest inline image blocks so their base64 fits the deployment's request-body budget: its inline-image byte
  * budget and, where the host sets a `request-body-byte-limit`, what the request's other bytes leave of that limit.
  * Runs after URL/provider-file decoration: blocks the provider receives as references carry no inline bytes.
@@ -545,7 +577,7 @@ function otherRequestBytes(context: Context, model: Model, metadataWire: boolean
 export function clampProviderContextImageBytes(
 	context: Context,
 	model: Model,
-	evictionStepPercent = DEFAULT_EVICTION_STEP_PERCENT,
+	evictionStepPercent?: number,
 	evicted?: Set<string>,
 ): Context {
 	if (!model.input.includes("image")) return context;
@@ -567,7 +599,11 @@ export function clampProviderContextImageBytes(
 			0,
 			inlineBytes - steppedExcess(inlineBytes - byteBudget, byteBudget, evictionStepPercent),
 		);
-		return clampImages(base, { remainingDrops: 0, inlineBytes, byteBudget: target, model, metadataWire, evicted });
+		const state = { remainingDrops: 0, inlineBytes, byteBudget: target, model, metadataWire, evicted };
+		if (model.api === "openai-codex-responses" && evictionStepPercent === undefined) {
+			planCodexToolEviction(base, state, byteBudget);
+		}
+		return clampImages(base, state);
 	}
 	// Only what the other bytes leave of the body limit may hold images, whatever the image budget allows.
 	let imageRoom = bodyLimit - REQUEST_ENVELOPE_BYTES - otherRequestBytes(base, model, metadataWire);
